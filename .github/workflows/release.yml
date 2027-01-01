@@ -1,0 +1,416 @@
+name: Release Multi-Platform (Android / iOS / Windows / Linux)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (default: v<pubspec version>)'
+        required: false
+        default: ''
+      build_android:
+        description: 'Build Android ARM64 APK'
+        required: true
+        type: boolean
+        default: true
+      build_windows:
+        description: 'Build Windows x64 ZIP'
+        required: true
+        type: boolean
+        default: true
+      build_linux:
+        description: 'Build Linux x64 tar.gz'
+        required: true
+        type: boolean
+        default: true
+      build_ios:
+        description: 'Build iOS unsigned IPA'
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  FLUTTER_VERSION: '3.50.1'
+  PUB_HOSTED_URL: 'https://pub.dev'
+  FRAME_INTERP_DISABLE: '1'
+
+jobs:
+  privacy-and-test-guard:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      build_number: ${{ steps.meta.outputs.build_number }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Privacy & Secret Audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          FORBIDDEN=$(git ls-files | grep -iE '(^|/)(keystore\.jks|local\.properties|key\.properties|\.env(\..*)?)$|\.(jks|keystore|p12|pfx|mobileprovision|apk|aab|ipa)$' || true)
+          if [ -n "$FORBIDDEN" ]; then
+            echo "::error::Forbidden sensitive files tracked in git:"
+            echo "$FORBIDDEN"
+            exit 1
+          fi
+
+          BAD_EMAILS=$(git log --format="%H %ae %ce" | awk '$2 !~ /@users\.noreply\.github\.com$/ || $3 !~ /@users\.noreply\.github\.com$/' || true)
+          if [ -n "$BAD_EMAILS" ]; then
+            echo "::error::Non-noreply email found in git commit history:"
+            echo "$BAD_EMAILS"
+            exit 1
+          fi
+
+          BAD_TAGS=$(git for-each-ref --format='%(refname:short) %(taggeremail)' refs/tags | awk 'NF >= 2 && $2 !~ /@users\.noreply\.github\.com>$/' || true)
+          if [ -n "$BAD_TAGS" ]; then
+            echo "::error::Non-noreply tagger email found in git tags:"
+            echo "$BAD_TAGS"
+            exit 1
+          fi
+
+          LEAKS=$(git grep -I -n -E '(C:\\Users\\|/Users/[A-Za-z0-9._-]+/Downloads|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY)' -- . ':!.github/workflows/*' ':!test/utils/proxy/app_proxy_tunnel_test.dart' ':!test/app/services/download_location_test.dart' || true)
+          if [ -n "$LEAKS" ]; then
+            echo "::error::Potential local path or secret found in tracked files:"
+            echo "$LEAKS"
+            exit 1
+          fi
+          echo "Privacy & Secret Audit PASSED!"
+
+      - name: Extract version metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          FULL=$(sed -n 's/^version:[[:space:]]*\([^[:space:]]*\).*/\1/p' pubspec.yaml | head -1)
+          VER="${FULL%%+*}"
+          NUM="${FULL#*+}"
+          if [ "$NUM" = "$FULL" ] || ! [[ "$NUM" =~ ^[0-9]+$ ]]; then
+            echo "::error::pubspec.yaml version must include numeric +build_number"
+            exit 1
+          fi
+          if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="v${VER}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${NUM}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Release metadata: version=${VER}, build=${NUM}, tag=${TAG}"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: 'stable'
+          cache: true
+          pub-cache-key: 'flutter-pub-pubdev-:os:-:channel:-:version:-:arch:-:hash:'
+
+      - name: Restore dependencies
+        uses: ./.github/actions/pub-get
+
+      - name: Run unit tests
+        run: flutter test --no-pub test/hanime_integration_test.dart test/multisite_test.dart
+
+  build-android:
+    needs: privacy-and-test-guard
+    if: ${{ github.event_name == 'push' || inputs.build_android }}
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '21'
+
+      - name: Install Android CMake 3.22.1 & NDK 27
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          SDKMGR=$(find "$SDK/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1 || true)
+          if [ -z "$SDKMGR" ]; then
+            SDKMGR=$(command -v sdkmanager)
+          fi
+          yes | "$SDKMGR" --sdk_root="$SDK" "cmake;3.22.1" "ndk;27.0.12077973" >/dev/null || true
+          test -d "$SDK/cmake/3.22.1"
+          test -d "$SDK/ndk/27.0.12077973"
+          ls -la "$SDK/cmake" "$SDK/ndk"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: 'stable'
+          cache: true
+          pub-cache-key: 'flutter-pub-pubdev-:os:-:channel:-:version:-:arch:-:hash:'
+
+      - name: Restore dependencies
+        uses: ./.github/actions/pub-get
+
+      - name: Decode Android signing keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is missing"
+            exit 1
+          fi
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > android/app/keystore.jks
+
+      - name: Build Android ARM64 release APK
+        run: |
+          flutter build apk --no-pub --release --flavor standard \
+            --target-platform android-arm64 --split-per-abi \
+            --build-name=${{ needs.privacy-and-test-guard.outputs.version }} \
+            --build-number=${{ needs.privacy-and-test-guard.outputs.build_number }} \
+            --dart-define=BUILD_COMMIT=${{ github.sha }} \
+            --dart-define=BUILD_RUN_ID=${{ github.run_id }}
+
+      - name: Package & verify Android APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ needs.privacy-and-test-guard.outputs.version }}"
+          OUT="result/iwanime_v${VER}_android_arm64.apk"
+          mkdir -p result
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-standard-release.apk "$OUT"
+          rm -f android/app/keystore.jks
+          BT=$(ls -d "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools"/* | sort -V | tail -n 1)
+          "$BT/apksigner" verify --verbose "$OUT"
+          "$BT/aapt2" dump badging "$OUT" | grep -E "^(package:|application-label:)"
+          if unzip -l "$OUT" | grep -iE '\.(jks|keystore)$|local\.properties'; then
+            echo "::error::Sensitive file found inside built APK!"
+            exit 1
+          fi
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-arm64-apk
+          path: result/*.apk
+          if-no-files-found: error
+
+  build-windows:
+    needs: privacy-and-test-guard
+    if: ${{ github.event_name == 'push' || inputs.build_windows }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: 'stable'
+          cache: true
+          pub-cache-key: 'flutter-pub-pubdev-:os:-:channel:-:version:-:arch:-:hash:'
+
+      - name: Restore dependencies
+        uses: ./.github/actions/pub-get
+
+      - name: Enable Windows desktop
+        run: flutter config --enable-windows-desktop
+
+      - name: Build Windows x64 release
+        run: |
+          flutter build windows --no-pub --release `
+            --build-name=${{ needs.privacy-and-test-guard.outputs.version }} `
+            --build-number=${{ needs.privacy-and-test-guard.outputs.build_number }} `
+            --dart-define=BUILD_COMMIT=${{ github.sha }} `
+            --dart-define=BUILD_RUN_ID=${{ github.run_id }}
+
+      - name: Package portable Windows ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = '${{ needs.privacy-and-test-guard.outputs.version }}'
+          $stage = "result/iwanime_v${ver}_windows_x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -Path "build/windows/x64/runner/Release/*" -Destination $stage -Recurse -Force
+          Compress-Archive -Path "$stage/*" -DestinationPath "result/iwanime_v${ver}_windows_x64.zip" -Force
+
+      - name: Upload Windows ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-zip
+          path: result/*.zip
+          if-no-files-found: error
+
+  build-linux:
+    needs: privacy-and-test-guard
+    if: ${{ github.event_name == 'push' || inputs.build_linux }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libblkid-dev libsecret-1-dev libjsoncpp-dev libasound2-dev libmpv-dev mpv libnotify-dev
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: 'stable'
+          cache: true
+          pub-cache-key: 'flutter-pub-pubdev-:os:-:channel:-:version:-:arch:-:hash:'
+
+      - name: Restore dependencies
+        uses: ./.github/actions/pub-get
+
+      - name: Enable Linux desktop
+        run: flutter config --enable-linux-desktop
+
+      - name: Build Linux x64 release
+        run: |
+          flutter build linux --no-pub --release \
+            --build-name=${{ needs.privacy-and-test-guard.outputs.version }} \
+            --build-number=${{ needs.privacy-and-test-guard.outputs.build_number }} \
+            --dart-define=BUILD_COMMIT=${{ github.sha }} \
+            --dart-define=BUILD_RUN_ID=${{ github.run_id }}
+
+      - name: Package Linux tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ needs.privacy-and-test-guard.outputs.version }}"
+          mkdir -p result
+          tar -czf "result/iwanime_v${VER}_linux_x64.tar.gz" -C build/linux/x64/release bundle
+
+      - name: Upload Linux tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64-tarball
+          path: result/*.tar.gz
+          if-no-files-found: error
+
+  build-ios:
+    needs: privacy-and-test-guard
+    if: ${{ github.event_name == 'push' || inputs.build_ios }}
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select latest stable Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          XCODE_APP=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -v -i -E 'beta|release_candidate' | sort -V | tail -n 1 || true)
+          if [ -n "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: 'stable'
+          cache: false
+
+      - name: Restore dependencies
+        uses: ./.github/actions/pub-get
+
+      - name: Build iOS release (no-codesign)
+        run: |
+          flutter build ios --no-pub --release --no-codesign \
+            --build-name=${{ needs.privacy-and-test-guard.outputs.version }} \
+            --build-number=${{ needs.privacy-and-test-guard.outputs.build_number }} \
+            --dart-define=BUILD_COMMIT=${{ github.sha }} \
+            --dart-define=BUILD_RUN_ID=${{ github.run_id }}
+
+      - name: Package ad-hoc signed IPA (AltStore / SideStore / TrollStore ready)
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ needs.privacy-and-test-guard.outputs.version }}"
+          mkdir -p result
+          cd build/ios/iphoneos
+          find Runner.app -name _CodeSignature -type d -prune -exec rm -rf {} +
+          for f in Runner.app/Frameworks/*; do
+            [ -e "$f" ] || continue
+            codesign --force --sign - "$f"
+          done
+          codesign --force --sign - Runner.app
+          rm -rf Payload
+          mkdir Payload
+          cp -r Runner.app Payload/
+          zip -r "../../../result/iwanime_v${VER}_ios_unsigned.ipa" Payload
+
+      - name: Upload iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned-ipa
+          path: result/*.ipa
+          if-no-files-found: error
+
+  publish-release:
+    needs: [privacy-and-test-guard, build-android, build-windows, build-linux, build-ios]
+    if: ${{ always() && needs.privacy-and-test-guard.result == 'success' && (needs.build-android.result == 'success' || needs.build-windows.result == 'success' || needs.build-linux.result == 'success' || needs.build-ios.result == 'success') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.privacy-and-test-guard.outputs.tag }}"
+          VER="${{ needs.privacy-and-test-guard.outputs.version }}"
+          BUILD="${{ needs.privacy-and-test-guard.outputs.build_number }}"
+
+          cat <<EOF > release_notes.md
+          ## iwanime ${TAG} (Build ${BUILD})
+
+          ### 平台安装包说明
+          - **Android (ARM64)**：\`iwanime_v${VER}_android_arm64.apk\` — 正式签名版，可直接覆盖安装保留本地数据（桌面显示名称为 \`iwanime\`）。
+          - **Windows (x64)**：\`iwanime_v${VER}_windows_x64.zip\` — 绿色便携版，解压后运行目录内可执行文件即可。
+          - **Linux (x64)**：\`iwanime_v${VER}_linux_x64.tar.gz\` — 解压后运行，需系统已安装 GTK3 与 \`libmpv\`。
+          - **iOS (ARM64 未签名)**：\`iwanime_v${VER}_ios_unsigned.ipa\` — 已做内嵌框架 ad-hoc 预签，可使用 AltStore / SideStore / Sideloadly / TrollStore 自签安装。
+          - **校验文件**：\`SHA256SUMS.txt\`
+
+          > 详细更新记录请查阅仓库内 [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md)。
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            rm -f dist/SHA256SUMS.txt
+            gh release upload "$TAG" dist/* --clobber
+            mkdir -p all_assets
+            gh release download "$TAG" -D all_assets -p '*.apk' -p '*.zip' -p '*.tar.gz' -p '*.ipa' --clobber
+            (cd all_assets && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+            gh release upload "$TAG" all_assets/SHA256SUMS.txt --clobber
+          else
+            (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+            gh release create "$TAG" dist/* \
+              --title "iwanime ${TAG}" \
+              --notes-file release_notes.md \
+              --latest
+          fi

@@ -1,0 +1,75 @@
+name: Flutter CI & Privacy Guard
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  PUB_HOSTED_URL: 'https://pub.dev'
+
+jobs:
+  privacy-and-test-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Privacy & Secret Audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== 1. Check tracked forbidden files ==="
+          FORBIDDEN=$(git ls-files | grep -iE '(^|/)(keystore\.jks|local\.properties|key\.properties|\.env(\..*)?)$|\.(jks|keystore|p12|pfx|mobileprovision|apk|aab|ipa)$' || true)
+          if [ -n "$FORBIDDEN" ]; then
+            echo "::error::Forbidden sensitive files tracked in git:"
+            echo "$FORBIDDEN"
+            exit 1
+          fi
+
+          echo "=== 2. Check commit & tagger emails are privacy-protected noreply ==="
+          BAD_EMAILS=$(git log --format="%H %ae %ce" | awk '$2 !~ /@users\.noreply\.github\.com$/ || $3 !~ /@users\.noreply\.github\.com$/' || true)
+          if [ -n "$BAD_EMAILS" ]; then
+            echo "::error::Non-noreply email found in git commit history:"
+            echo "$BAD_EMAILS"
+            exit 1
+          fi
+          BAD_TAGS=$(git for-each-ref --format='%(refname:short) %(taggeremail)' refs/tags | awk 'NF >= 2 && $2 !~ /@users\.noreply\.github\.com>$/' || true)
+          if [ -n "$BAD_TAGS" ]; then
+            echo "::error::Non-noreply tagger email found in git tags:"
+            echo "$BAD_TAGS"
+            exit 1
+          fi
+
+          echo "=== 3. Check tracked source for local paths or private tokens ==="
+          LEAKS=$(git grep -I -n -E '(C:\\Users\\|/Users/[A-Za-z0-9._-]+/Downloads|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY)' -- . ':!.github/workflows/*' ':!test/utils/proxy/app_proxy_tunnel_test.dart' ':!test/app/services/download_location_test.dart' || true)
+          if [ -n "$LEAKS" ]; then
+            echo "::error::Potential local path or secret found in tracked files:"
+            echo "$LEAKS"
+            exit 1
+          fi
+          echo "Privacy & Secret Audit PASSED!"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: 'stable'
+          cache: true
+          pub-cache-key: 'flutter-pub-pubdev-:os:-:channel:-:version:-:arch:-:hash:'
+
+      - name: Restore dependencies
+        uses: ./.github/actions/pub-get
+
+      - name: Static analysis
+        run: flutter analyze --no-pub --no-fatal-infos test/hanime_integration_test.dart test/multisite_test.dart
+
+      - name: Run unit tests
+        run: flutter test --no-pub test/hanime_integration_test.dart test/multisite_test.dart
