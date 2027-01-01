@@ -6,6 +6,16 @@
 
 ---
 
+## [v0.9.1+31] - 2027-01-01
+
+### Added
+- **推送更新新增「GitHub 镜像更新（无需 VPN）」**：
+  - 应用内更新弹窗与「关于」页均新增 **「GitHub 镜像更新（无需 VPN）」** 入口，自动并发竞速优选最快可用的国内 GitHub 加速镜像节点（`hk.gh-proxy.org` / `cdn.gh-proxy.org` / `gh-proxy.org` / `v6.gh-proxy.org` / `hk.gh-proxy.com` / `gh-proxy.com` / `ghproxy.net`），并直接匹配当前平台安装包（Android `.apk` / Windows `.zip` / Linux `.tar.gz` / iOS `.ipa`）高速下载；
+  - 版本检测服务（`VersionService`）同步接入免 VPN 镜像 API 自动回退：无 VPN 环境下无法直连 `api.github.com` 时，依然能自动检测到最新 Release 并弹出更新提醒；
+  - 应用内「关于」页新增「参考与致谢」清单与完整免责声明。
+
+---
+
 ## [v0.9.0+30] - 2027-01-01
 
 ### Added

@@ -187,9 +187,22 @@ class _AboutPageState extends State<AboutPage> {
           }),
           const Divider(height: 1, indent: 16, endIndent: 16),
           ListTile(
+            leading: Icon(
+              Icons.bolt_rounded,
+              color: theme.colorScheme.primary,
+            ),
+            title: const Text('GitHub 镜像更新（无需 VPN）'),
+            subtitle: Text(
+              '自动优选国内加速镜像下载 ${GithubReleaseInfo.platformAssetLabel()}',
+            ),
+            trailing: const Icon(Icons.download_rounded, size: 19),
+            onTap: () => _versionService.openMirrorUpdate(),
+          ),
+          const Divider(height: 1, indent: 16, endIndent: 16),
+          ListTile(
             leading: const Icon(Icons.new_releases_outlined),
             title: const Text('全部版本下载 (Releases)'),
-            subtitle: const Text('Android / iOS / Windows / Linux 安装包'),
+            subtitle: const Text('Android / iOS / Windows / Linux 官方发布页'),
             trailing: const Icon(Icons.open_in_new_rounded, size: 19),
             onTap: () => _openExternalUrl(CommonConstants.releasesUrl),
           ),

@@ -17,6 +17,7 @@ import 'package:i_iwara/app/ui/pages/video_detail/controllers/my_video_state_con
 import 'package:i_iwara/app/ui/pages/video_detail/services/iwara_viewport_prefetch_service.dart';
 import 'package:i_iwara/app/ui/pages/video_detail/services/video_detail_prefetcher.dart';
 import 'package:i_iwara/app/utils/tablet_layout_utils.dart';
+import 'package:i_iwara/common/constants.dart';
 import 'package:i_iwara/db/migration_manager.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -478,6 +479,65 @@ void main() {
         ),
         isTrue,
       );
+
+      // GitHub 镜像更新（无需 VPN）链接拼接与去重防重复前缀
+      expect(
+        rel.mirrorDownloadUrl(
+          'https://hk.gh-proxy.org',
+          platformOverride: 'android',
+        ),
+        'https://hk.gh-proxy.org/https://example.com/android.apk',
+      );
+      expect(
+        GithubReleaseInfo.buildMirroredUrl(
+          'https://hk.gh-proxy.org/',
+          'https://hk.gh-proxy.org/https://example.com/android.apk',
+        ),
+        'https://hk.gh-proxy.org/https://example.com/android.apk',
+      );
+
+      // 当经由 302 兜底仅拿到 tag（assets 为空）时，能按命名规范推导各平台安装包直链并拼接镜像
+      const fallbackRel = GithubReleaseInfo(
+        tagName: 'v0.9.1',
+        normalizedVersion: '0.9.1',
+        title: 'iwanime v0.9.1',
+        body: '',
+        htmlUrl: 'https://github.com/DANZIPIZI/iwanime/releases/tag/v0.9.1',
+      );
+      expect(
+        fallbackRel.platformAssetUrl(platformOverride: 'android'),
+        'https://github.com/DANZIPIZI/iwanime/releases/download/v0.9.1/iwanime_v0.9.1_android_arm64.apk',
+      );
+      expect(
+        fallbackRel.platformAssetUrl(platformOverride: 'windows'),
+        'https://github.com/DANZIPIZI/iwanime/releases/download/v0.9.1/iwanime_v0.9.1_windows_x64.zip',
+      );
+      expect(
+        fallbackRel.platformAssetUrl(platformOverride: 'linux'),
+        'https://github.com/DANZIPIZI/iwanime/releases/download/v0.9.1/iwanime_v0.9.1_linux_x64.tar.gz',
+      );
+      expect(
+        fallbackRel.platformAssetUrl(platformOverride: 'ios'),
+        'https://github.com/DANZIPIZI/iwanime/releases/download/v0.9.1/iwanime_v0.9.1_ios_unsigned.ipa',
+      );
+      expect(
+        fallbackRel.mirrorDownloadUrl(
+          'https://cdn.gh-proxy.org/',
+          platformOverride: 'windows',
+        ),
+        'https://cdn.gh-proxy.org/https://github.com/DANZIPIZI/iwanime/releases/download/v0.9.1/iwanime_v0.9.1_windows_x64.zip',
+      );
+
+      // 内置免 VPN 镜像节点列表均有效
+      expect(CommonConstants.githubApiMirrors, isNotEmpty);
+      expect(CommonConstants.githubDownloadMirrors, isNotEmpty);
+      for (final m in [
+        ...CommonConstants.githubApiMirrors,
+        ...CommonConstants.githubDownloadMirrors,
+      ]) {
+        expect(m.startsWith('https://'), isTrue);
+        expect(m.endsWith('/'), isTrue);
+      }
     });
 
     test('HanimeWebViewBridge detects Cloudflare challenge pages accurately', () {

@@ -6,7 +6,7 @@
 
 **基于 Flutter 与原生高速代理构建的跨平台多站点视频 · 漫画 · 写真聚合客户端**
 
-![Version](https://img.shields.io/badge/version-v0.9.0%2B30-FF4081?style=flat)
+![Version](https://img.shields.io/badge/version-v0.9.1%2B31-FF4081?style=flat)
 ![Flutter](https://img.shields.io/badge/Flutter-3.50.1-02569B?style=flat&logo=flutter&logoColor=white)
 ![Dart](https://img.shields.io/badge/Dart-%5E3.8-0175C2?style=flat&logo=dart&logoColor=white)
 ![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20iOS%20%7C%20Windows%20%7C%20Linux-3DDC84?style=flat)
@@ -70,7 +70,7 @@
 
 - 每个站点均内置 **发现 / 排行榜 / 搜索 / 筛选 / 共同收藏** 完整功能。
 - 跨站 **共同收藏**（`SharedLibraryPage`，自动修复失效封面）与统一 **我的下载** 中心。
-- **应用内更新检测**：启动自动检查 GitHub Releases 新版本，支持「前往更新 / 取消 / 不再提醒」。
+- **应用内更新检测**：启动自动检查 GitHub Releases 新版本（支持国内免 VPN 镜像回退检查），更新弹窗提供 **「GitHub 镜像更新（无需 VPN）」**（自动竞速优选最快可用镜像直链下载）、**「前往更新（GitHub 官方）」**、**「取消」** 与 **「不再提醒」**。
 
 ### 2. 统一极速播放器与纯内部音量
 - 全部视频站点统一复用 `MyVideoScreen` / `MyVideoStateController`（`media_kit` / `libmpv`）：支持手势调节、倍速、全屏横屏、多线路/选集切换与自动容灾。
